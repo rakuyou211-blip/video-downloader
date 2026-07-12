@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# 個人設定・履歴（各ユーザーのPCで自動生成されます）
+settings.json
+download_archive.txt
+
+# PyInstaller のビルド生成物（EXE/app は GitHub Releases で配布）
+build/
+dist/
+*.spec
+.build-venv/
+
+# 宣伝用の下書き（手元用・公開しない）
+PROMO.md
+
+# 同梱 yt-dlp はリポジトリに含めない（EXE/appに内蔵、またはローカルで fetch_vendor 実行）
+# ※ yt-dlp のソースには各サイト用の公開APIキーが含まれ、GitHubのシークレット検出に触れるため
+vendor/

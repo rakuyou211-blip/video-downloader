@@ -1,0 +1,9 @@
+# macOS/Linux 用スクリプトは常に LF（CRLF だと実行できない）
+*.sh text eol=lf
+*.command text eol=lf
+*.py text eol=lf
+# Windows バッチは常に CRLF
+*.bat text eol=crlf
+# バイナリ
+*.ico binary
+*.png binary
