@@ -155,7 +155,7 @@ try:
 except Exception:
     download_range_func = None
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 
 
 def _user_data_dir():
@@ -462,6 +462,20 @@ def setup_theme(root, pref="auto"):
         pass
 
 
+def _geometry_fits(root, geo):
+    """'WxH+X+Y' が画面内に収まる妥当な値なら True（前回位置の復元用）。"""
+    try:
+        m = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", geo or "")
+        if not m:
+            return False
+        w, h, x, y = (int(v) for v in m.groups())
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        return (0 <= x <= sw - 100 and 0 <= y <= sh - 60
+                and 400 <= w <= sw and 300 <= h <= sh)
+    except Exception:
+        return False
+
+
 def build_format(choice):
     if choice == CHOICE_AUDIO:
         return "AUDIO_MP3"
@@ -514,6 +528,7 @@ class App:
         self.cancel_evt = threading.Event()
         self._qpos = None
         self._busy = False
+        self._last_saved_dir = None
         self.logger = QueueLogger(self.q)
         st = load_settings()
         c = theme_colors()
@@ -543,6 +558,12 @@ class App:
         else:
             root.geometry(f"{w}x{h}")
         root.minsize(min(int(700 * sc), w), min(int(740 * sc), h))
+        # 前回のウィンドウサイズ・位置を復元（画面内に収まる妥当な値のときだけ）
+        if _geometry_fits(root, st.get("geometry")):
+            try:
+                root.geometry(st["geometry"])
+            except Exception:
+                pass
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         if IS_MAC:
             # macOS の Cmd+Q / アプリメニューの「終了」は WM_DELETE_WINDOW を
@@ -612,6 +633,9 @@ class App:
         self.q_menu.add_separator()
         self.q_menu.add_command(label="選択を削除", command=self.remove_selected)
         self.queue_list.bind("<Button-3>", self._popup_queue_menu)
+        # ダブルクリックで、その項目をブラウザで開いて中身を確認できる
+        self.queue_list.bind("<Double-Button-1>",
+                             lambda e: self.open_selected_urls())
         if IS_MAC:
             # macOS では右クリック/2本指タップは Button-2、Control+クリックも文脈メニュー
             self.queue_list.bind("<Button-2>", self._popup_queue_menu)
@@ -651,8 +675,8 @@ class App:
         self.imp_var = tk.BooleanVar(value=imp_default and bool(IMPERSONATE_TARGET))
         imp_state = "normal" if IMPERSONATE_TARGET else "disabled"
         ttk.Checkbutton(opt_row2,
-                        text="ブラウザ偽装で403対策（自動・推奨）" if IMPERSONATE_TARGET
-                        else "ブラウザ偽装（curl_cffi 未導入のため無効）",
+                        text="ブロックされた時に自動で回避（推奨）" if IMPERSONATE_TARGET
+                        else "自動回避（curl_cffi 未導入のため無効）",
                         variable=self.imp_var, state=imp_state).pack(side="left")
         self.skip_done_var = tk.BooleanVar(value=st.get("skip_done", False))
         ttk.Checkbutton(opt_row2, text="ダウンロード済みはスキップ",
@@ -679,12 +703,13 @@ class App:
 
         ttk.Label(main,
                   text="※ Cookie「自動」: まずCookie無しで試し、ログインが必要なときだけ選んだブラウザのCookieで再試行。"
-                       "／ 偽装: アクセス拒否(403)時にブラウザのふりをして再取得します。",
+                       "／ 自動回避: サイトにブロック(403)されたとき、ブラウザのふりをして取り直します。",
                   foreground=c["muted"], wraplength=wrap, justify="left").pack(
             fill="x", pady=(4, 0))
 
         # --- タイトル表示 ---
-        self.title_var = tk.StringVar(value="（URLを入れて「解析」を押すと動画情報・解像度が出ます）")
+        self.title_var = tk.StringVar(
+            value="（URLを貼り付けて「⬇ ダウンロード開始」でOK。画質を選びたいときは「解析」を押してください）")
         ttk.Label(main, textvariable=self.title_var, foreground=c["accent"],
                   wraplength=wrap, justify="left").pack(fill="x", pady=(10, 2))
 
@@ -741,7 +766,8 @@ class App:
         # --- 進捗バー ---
         self.progress = ttk.Progressbar(main, mode="determinate", maximum=100)
         self.progress.pack(fill="x")
-        self.status_var = tk.StringVar(value="待機中")
+        self.status_var = tk.StringVar(
+            value="URLを貼り付けて「⬇ ダウンロード開始」を押してください")
         ttk.Label(main, textvariable=self.status_var).pack(anchor="w", pady=(2, 6))
 
         # --- ログ ---
@@ -774,8 +800,8 @@ class App:
                   foreground=c["muted"]).pack(side="right")
 
         if not FFMPEG_DIR:
-            self.log_write("※ ffmpeg が見つかりません。高画質の結合・MP3変換・区間指定に必要です。"
-                           "下の「ffmpeg を導入」ボタンから自動で導入できます。")
+            self.log_write("※ 高画質のダウンロードやMP3保存には、補助ツール「ffmpeg」があると便利です。"
+                           "下の「ffmpeg を導入（推奨）」ボタンを押すと自動で入ります。")
         if ARIA2C:
             self.log_write("高速ダウンローダ aria2c を検出（自動で使用します）。")
         if not IMPERSONATE_TARGET:
@@ -785,10 +811,20 @@ class App:
             self.log_write("同梱の yt-dlp を使用中（オフライン動作）。"
                            "「yt-dlp を更新」を押すと最新版を導入して優先的に使います。")
 
+        # 初回起動（設定がまだ無い）だけ、やさしい使い方を1行そっと出す
+        if not st:
+            self.log_write("はじめまして。使い方はかんたんです。"
+                           "URLを貼り付けて「⬇ ダウンロード開始」を押すだけ（「解析」は押さなくてもOK）。")
+
         try:
             self._last_clip = self.root.clipboard_get()
         except Exception:
             self._last_clip = ""
+        # コピー済みのURLが1件だけなら、URL欄にそっと入れておく（実行はしない）
+        if not self.url_var.get() and not self.queue_list.size():
+            clip_urls = _extract_urls(self._last_clip)
+            if len(clip_urls) == 1:
+                self.url_var.set(clip_urls[0])
         self.root.after(1000, self._watch_clipboard)
         self.root.after(100, self.pump)
 
@@ -808,6 +844,7 @@ class App:
             "playlist_items": self.plrange_var.get(),
             "outdir": self.out_var.get(),
             "queue": list(self.queue_list.get(0, "end")),
+            "geometry": self.root.geometry(),
         }
 
     def _on_close(self):
@@ -957,6 +994,11 @@ class App:
 
     def clear_queue(self):
         if self._busy_block():
+            return
+        n = self.queue_list.size()
+        # ある程度たまっているときだけ、うっかり全消しを一度だけ確認する
+        if n >= 3 and not messagebox.askyesno(
+                "確認", f"一覧の {n} 件をすべて削除しますか？"):
             return
         self.queue_list.delete(0, "end")
         self._update_queue_label()
@@ -1113,10 +1155,18 @@ class App:
             messagebox.showinfo("情報", "URLを入力するか、一覧に追加してください。")
             return
         outdir = self.out_var.get().strip()
+        if not outdir:
+            messagebox.showinfo(
+                "情報", "保存先フォルダを指定してください（「参照」から選べます）。")
+            return
         try:
             os.makedirs(outdir, exist_ok=True)
         except Exception as e:
-            messagebox.showerror("エラー", f"保存先フォルダを作成できません: {e}")
+            messagebox.showerror(
+                "エラー",
+                "保存先フォルダを用意できませんでした。\n"
+                "USB/外付けドライブなら接続を確認するか、別の保存先（例: デスクトップ）を選んでください。\n\n"
+                f"詳細: {e}")
             return
         try:
             section = parse_section(self.section_var.get())
@@ -1137,6 +1187,14 @@ class App:
                     "エラー", "区間ダウンロードには ffmpeg が必要です。\n"
                               "下の「ffmpeg を導入」ボタンから導入できます。")
                 return
+        # MP3保存は ffmpeg 必須。無い状態で選ばれたら、落とす前に教えてあげる
+        if self.quality_var.get() == CHOICE_AUDIO and not FFMPEG_DIR:
+            messagebox.showerror(
+                "エラー",
+                "MP3で保存するには補助ツール「ffmpeg」が必要です。\n"
+                "下の「ffmpeg を導入（推奨）」ボタンで入れるか、\n"
+                "画質の選択を「音声のみ（M4A・高速/無変換）」に変えてください（ffmpeg不要で音だけ保存できます）。")
+            return
         fmt = build_format(self.quality_var.get())
         playlist = self.playlist_var.get()
         subs = self.subs_var.get()
@@ -1285,7 +1343,16 @@ class App:
             self.q.put(("queue_status", (i, total, url)))
             use_cached = cached if (total == 1 and cached is not None) else None
             try:
-                self._download_one(url, base, use_cached, cookie, cookie_auto, imp)
+                res = self._download_one(url, base, use_cached,
+                                         cookie, cookie_auto, imp)
+                # プレイリストで全エントリ失敗（非公開/地域制限/年齢制限など）だと
+                # res は非None でも1本も保存されない → 「成功」と誤カウントしない
+                if playlist and not skip_done and isinstance(res, dict):
+                    entries = res.get("entries")
+                    if isinstance(entries, list) and entries and not any(entries):
+                        raise _DownloadError(
+                            "プレイリスト内の動画をどれも取得できませんでした"
+                            "（非公開・地域制限・年齢制限などの可能性）")
                 ok += 1
                 self.q.put(("item_ok", url))
             except _Cancelled:
@@ -1310,6 +1377,7 @@ class App:
         # ignoreerrors により失敗が None として返ることがある（プレイリスト以外）
         if res is None and cached is None:
             raise _DownloadError("取得に失敗しました（詳細はログを参照）")
+        return res
 
     def cancel(self):
         self.cancel_evt.set()
@@ -1330,7 +1398,8 @@ class App:
             n = info.get("n_entries") or info.get("playlist_count")
             self.q.put(("progress", (pct, spd, eta, idx, n)))
         elif d["status"] == "finished":
-            self.q.put(("post", None))
+            # 実際に保存されたフォルダを覚えておく（プレイリストのサブフォルダ対応）
+            self.q.put(("post", os.path.dirname(d.get("filename") or "")))
 
     def _pp_hook(self, d):
         # 後処理（結合/変換/埋め込み）中も中止を検知
@@ -1442,7 +1511,9 @@ class App:
                     self.status_var.set(
                         f"ダウンロード中… {head}{pct:4.1f}%   {mbs:4.1f} MB/s{eta_s}")
                 elif kind == "post":
-                    self.status_var.set("後処理中（結合・変換・埋め込み）…")
+                    if payload:
+                        self._last_saved_dir = payload
+                    self.status_var.set("仕上げ中です…（音声と映像をまとめています。もう少しお待ちください）")
                 elif kind == "log":
                     self.log_write(payload)
                 elif kind == "info":
@@ -1471,7 +1542,10 @@ class App:
                     self.set_busy(False)
                     self._notify_done()
                     if ok > 0 and self.open_done_var.get():
-                        d = self.out_var.get()
+                        # 実際に保存されたフォルダを優先（無ければ保存先）
+                        d = self._last_saved_dir
+                        if not (d and os.path.isdir(d)):
+                            d = self.out_var.get()
                         if os.path.isdir(d):
                             open_path(d)
                 elif kind == "cancelled":
@@ -1555,6 +1629,14 @@ class App:
             dur_s = f"  [{h:d}:{m:02d}:{s:02d}]" if h else f"  [{m:d}:{s:02d}]"
         self.title_var.set(f"🎬 {title}{dur_s}")
 
+        # 生放送・公開前は、固まったように見えるので先に知らせる（ダウンロードは止めない）
+        live = info.get("live_status")
+        if info.get("is_live") or live == "is_live":
+            self.title_var.set(f"🔴 生放送中  {title}")
+            self.log_write("※ 生配信中です。配信が終わるまで終わらない／うまく保存できないことがあります。")
+        elif live == "is_upcoming":
+            self.log_write("※ まだ公開前（配信予定）です。公開後にお試しください。")
+
         heights = sorted({f.get("height") for f in info.get("formats", [])
                           if f.get("height")}, reverse=True)
         choices = ([CHOICE_BEST] + [f"{h}p" for h in heights]
@@ -1592,9 +1674,27 @@ class App:
             hint = ("\n\nヒント: このサイト/URLは未対応か仕様変更の可能性があります。"
                     "「yt-dlp を更新」を試すか、動画の個別ページのURLか確認してください。")
         elif _is_block_error(e):
-            hint = ("\n\nヒント: アクセスが拒否されました。「ブラウザ偽装」をONにして再試行してください。")
+            hint = ("\n\nヒント: サイトにブロックされたようです。"
+                    "「ブロックされた時に自動で回避」をONにして再試行してください。")
         elif "drm" in low or "this video is protected" in low:
             hint = "\n\nヒント: DRM保護された配信は取得できません。"
+        elif ("no space left" in low or "not enough space" in low
+              or "errno 28" in low or "winerror 112" in low):
+            hint = ("\n\nヒント: 保存先の空き容量が足りないようです。"
+                    "不要なファイルを消すか、空きのある別のドライブ/フォルダを保存先に選んでください。")
+        elif ("permission denied" in low or "errno 13" in low
+              or "winerror 5" in low or "access is denied" in low):
+            hint = ("\n\nヒント: 保存先に書き込めませんでした。"
+                    "別の保存先（例: デスクトップ）を選ぶか、フォルダの書き込み権限を確認してください。")
+        elif ("file name too long" in low or "filename too long" in low
+              or "winerror 206" in low or "errno 36" in low or "errno 63" in low):
+            hint = ("\n\nヒント: 保存先やファイル名が長すぎるようです。"
+                    "保存先を浅い場所（例: デスクトップ直下）にすると解決することがあります。")
+        if not hint:
+            # どの型にも当てはまらない失敗でも、必ず次の一手を示す
+            hint = ("\n\nヒント: 少し時間をおいてもう一度お試しください。"
+                    "直らないときは「yt-dlp を更新」を押すか、"
+                    "「ログをコピー」で記録を貼って相談してください。")
         return f"失敗しました: {msg}{hint}"
 
 
