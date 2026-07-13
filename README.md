@@ -13,7 +13,7 @@ URLを貼るだけ。自分の動画や、権利のある素材を手元に保�
 
 **Windowsの方はこちら → [最新版をダウンロード（Releases）](https://github.com/rakuyou211-blip/video-downloader/releases/latest)**
 
-- ファイル名：**`VideoDownloader.exe`**（現在の最新は v1.6.0）
+- ファイル名：**`VideoDownloader.exe`**（現在の最新は v1.7.0）
 - Pythonのインストールは要りません。ダウンロードしてダブルクリックするだけです。
 - 配布しているのは**Windows版（EXE）だけ**です。Mac / Linux の方は、少し手間ですが「[ソースから動かす](#ソースから動かすmac--linux--pythonが使える人)」を見てください。Mac用の`.app`は今のところ用意できていません（ごめんなさい、正直に）。
 
