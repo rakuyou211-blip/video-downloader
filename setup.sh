@@ -10,9 +10,11 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 echo "Installing Python packages (yt-dlp, curl_cffi)..."
-python3 -m pip install --user --upgrade yt-dlp curl_cffi || {
-    echo "[WARN] pip install failed. The bundled yt-dlp in vendor/ will be used instead."
-}
+# Try a normal --user install; on PEP 668 externally-managed Python
+# (Homebrew / Debian) retry with --break-system-packages.
+python3 -m pip install --user --upgrade yt-dlp curl_cffi \
+  || python3 -m pip install --user --break-system-packages --upgrade yt-dlp curl_cffi \
+  || echo "[WARN] pip install failed. Check your internet connection. The app can also install yt-dlp itself on first launch."
 
 install_tool() {
     local tool="$1" pkg="$2"
